@@ -1,0 +1,176 @@
+name: Salesforce Deploy on Merge
+
+on:
+  pull_request:
+    types: [closed]
+    branches:
+      - qa
+      - uat
+      - main
+
+# ─────────────────────────────────────────────────────────────
+# Triggered only when a PR is MERGED (not just closed/declined).
+# Deploys the merged changes to the org that matches the target branch.
+#
+#   PR merged → qa   →  deploy to QA sandbox
+#   PR merged → uat  →  deploy to UAT sandbox  (requires approval)
+#   PR merged → main →  deploy to Production   (requires approval)
+#
+# REQUIRED SECRETS:
+#   QA_SFDX_AUTH_URL   – SFDX Auth URL for QA sandbox
+#   UAT_SFDX_AUTH_URL  – SFDX Auth URL for UAT sandbox
+#   PRD_SFDX_AUTH_URL  – SFDX Auth URL for Production org
+#
+# REQUIRED GITHUB ENVIRONMENTS (Settings → Environments):
+#   UAT        – add required reviewers
+#   Production – add required reviewers
+# ─────────────────────────────────────────────────────────────
+
+env:
+  SF_CLI_VERSION: "latest"
+  DEPLOY_TIMEOUT: "120"
+  PACKAGE_DIR: "force-app"
+
+jobs:
+  # ──────────────────────────────────────────────────────────
+  # DEPLOY TO QA
+  # ──────────────────────────────────────────────────────────
+  deploy-qa:
+    name: "Deploy → QA"
+    if: |
+      github.event.pull_request.merged == true &&
+      github.base_ref == 'qa'
+    runs-on: ubuntu-latest
+    environment:
+      name: QA
+      url: https://test.salesforce.com   # replace with your QA sandbox URL
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install Salesforce CLI
+        run: |
+          npm install --global @salesforce/cli@${{ env.SF_CLI_VERSION }}
+          sf --version
+
+      - name: Authenticate to QA sandbox
+        run: |
+          echo "${{ secrets.QA_SFDX_AUTH_URL }}" > /tmp/auth_url.txt
+          sf org login sfdx-url \
+            --sfdx-url-file /tmp/auth_url.txt \
+            --alias qa-org \
+            --set-default
+
+      - name: Deploy to QA
+        run: |
+          sf project deploy start \
+            --source-dir ${{ env.PACKAGE_DIR }} \
+            --target-org qa-org \
+            --test-level RunLocalTests \
+            --wait ${{ env.DEPLOY_TIMEOUT }} \
+            --verbose
+
+      - name: Display org info
+        if: always()
+        run: sf org display --target-org qa-org
+
+  # ──────────────────────────────────────────────────────────
+  # DEPLOY TO UAT
+  # ──────────────────────────────────────────────────────────
+  deploy-uat:
+    name: "Deploy → UAT"
+    if: |
+      github.event.pull_request.merged == true &&
+      github.base_ref == 'uat'
+    runs-on: ubuntu-latest
+    environment:
+      name: UAT                           # add required reviewers in GitHub settings
+      url: https://test.salesforce.com    # replace with your UAT sandbox URL
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install Salesforce CLI
+        run: |
+          npm install --global @salesforce/cli@${{ env.SF_CLI_VERSION }}
+          sf --version
+
+      - name: Authenticate to UAT sandbox
+        run: |
+          echo "${{ secrets.UAT_SFDX_AUTH_URL }}" > /tmp/auth_url.txt
+          sf org login sfdx-url \
+            --sfdx-url-file /tmp/auth_url.txt \
+            --alias uat-org \
+            --set-default
+
+      - name: Deploy to UAT
+        run: |
+          sf project deploy start \
+            --source-dir ${{ env.PACKAGE_DIR }} \
+            --target-org uat-org \
+            --test-level RunAllTestsInOrg \
+            --wait ${{ env.DEPLOY_TIMEOUT }} \
+            --verbose
+
+      - name: Display org info
+        if: always()
+        run: sf org display --target-org uat-org
+
+  # ──────────────────────────────────────────────────────────
+  # DEPLOY TO PRODUCTION
+  # ──────────────────────────────────────────────────────────
+  deploy-production:
+    name: "Deploy → Production"
+    if: |
+      github.event.pull_request.merged == true &&
+      github.base_ref == 'main'
+    runs-on: ubuntu-latest
+    environment:
+      name: Production                    # MUST have required reviewers in GitHub settings
+      url: https://login.salesforce.com   # replace with your production URL
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install Salesforce CLI
+        run: |
+          npm install --global @salesforce/cli@${{ env.SF_CLI_VERSION }}
+          sf --version
+
+      - name: Authenticate to Production org
+        run: |
+          echo "${{ secrets.PRD_SFDX_AUTH_URL }}" > /tmp/auth_url.txt
+          sf org login sfdx-url \
+            --sfdx-url-file /tmp/auth_url.txt \
+            --alias prd-org \
+            --set-default
+
+      - name: Pre-deploy validation (check-only)
+        run: |
+          sf project deploy validate \
+            --source-dir ${{ env.PACKAGE_DIR }} \
+            --target-org prd-org \
+            --test-level RunLocalTests \
+            --wait ${{ env.DEPLOY_TIMEOUT }} \
+            --verbose
+
+      - name: Deploy to Production
+        run: |
+          sf project deploy start \
+            --source-dir ${{ env.PACKAGE_DIR }} \
+            --target-org prd-org \
+            --test-level RunLocalTests \
+            --wait ${{ env.DEPLOY_TIMEOUT }} \
+            --verbose
+
+      - name: Display org info
+        if: always()
+        run: sf org display --target-org prd-org
+
+      - name: Alert on failure
+        if: failure()
+        run: |
+          echo "::error::Production deployment FAILED. Review logs immediately."

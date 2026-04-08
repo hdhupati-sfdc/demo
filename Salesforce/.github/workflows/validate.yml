@@ -1,0 +1,100 @@
+name: Salesforce PR Validation
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    branches:
+      - qa
+      - uat
+      - main
+
+# ─────────────────────────────────────────────────────────────
+# Triggered whenever a PR is opened or updated (new commits pushed).
+# Runs a check-only deployment (no actual changes) against the
+# TARGET branch's org to catch errors before merge.
+#
+# REQUIRED SECRETS:
+#   QA_SFDX_AUTH_URL   – SFDX Auth URL for QA sandbox
+#   UAT_SFDX_AUTH_URL  – SFDX Auth URL for UAT sandbox
+#   PRD_SFDX_AUTH_URL  – SFDX Auth URL for Production org
+# ─────────────────────────────────────────────────────────────
+
+env:
+  SF_CLI_VERSION: "latest"
+  DEPLOY_TIMEOUT: "120"
+  PACKAGE_DIR: "force-app"
+
+jobs:
+  validate:
+    name: "Validate PR → ${{ github.base_ref }}"
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Salesforce CLI
+        run: |
+          npm install --global @salesforce/cli@${{ env.SF_CLI_VERSION }}
+          sf --version
+
+      - name: Set target org auth URL
+        id: set-auth
+        run: |
+          if [[ "${{ github.base_ref }}" == "qa" ]]; then
+            echo "AUTH_URL=${{ secrets.QA_SFDX_AUTH_URL }}" >> $GITHUB_ENV
+            echo "ORG_LABEL=QA"                             >> $GITHUB_ENV
+            echo "TEST_LEVEL=RunLocalTests"                 >> $GITHUB_ENV
+          elif [[ "${{ github.base_ref }}" == "uat" ]]; then
+            echo "AUTH_URL=${{ secrets.UAT_SFDX_AUTH_URL }}" >> $GITHUB_ENV
+            echo "ORG_LABEL=UAT"                              >> $GITHUB_ENV
+            echo "TEST_LEVEL=RunLocalTests"                   >> $GITHUB_ENV
+          elif [[ "${{ github.base_ref }}" == "main" ]]; then
+            echo "AUTH_URL=${{ secrets.PRD_SFDX_AUTH_URL }}" >> $GITHUB_ENV
+            echo "ORG_LABEL=Production"                       >> $GITHUB_ENV
+            echo "TEST_LEVEL=RunLocalTests"                   >> $GITHUB_ENV
+          fi
+
+      - name: Authenticate to ${{ env.ORG_LABEL }} org
+        run: |
+          echo "${{ env.AUTH_URL }}" > /tmp/auth_url.txt
+          sf org login sfdx-url \
+            --sfdx-url-file /tmp/auth_url.txt \
+            --alias target-org \
+            --set-default
+
+      - name: Run check-only validation
+        run: |
+          sf project deploy validate \
+            --source-dir ${{ env.PACKAGE_DIR }} \
+            --target-org target-org \
+            --test-level ${{ env.TEST_LEVEL }} \
+            --wait ${{ env.DEPLOY_TIMEOUT }} \
+            --verbose
+
+      - name: Post validation result as PR comment
+        if: always()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const status  = '${{ job.status }}' === 'success'
+              ? '✅ Validation passed'
+              : '❌ Validation failed';
+            const org     = '${{ env.ORG_LABEL }}';
+            const branch  = '${{ github.base_ref }}';
+            const sha     = context.payload.pull_request.head.sha.substring(0, 7);
+            const runUrl  = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+
+            github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner:        context.repo.owner,
+              repo:         context.repo.repo,
+              body: [
+                `### Salesforce Deployment Validation — ${org}`,
+                `**${status}** for commit \`${sha}\` targeting \`${branch}\``,
+                '',
+                `[View full run logs](${runUrl})`,
+              ].join('\n'),
+            });
